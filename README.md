@@ -6,6 +6,7 @@ Lightweight Windows utility to download Google Drive videos you already have acc
 
 ## Features
 
+- **Single or Batch mode**: download one video or a full list of links (pasted directly or from a `.txt` file) in a single browser session.
 - **No system proxy**: captures media streams directly from your own Chrome/Edge via CDP, avoiding internet cutoffs or SSL certificate errors.
 - **Fast parallel downloads**: downloads streams in concurrent byte-range chunks with automatic retries and a real-time speed indicator (`MB/s`).
 - **Persistent login**: stores a local browser profile in `perfil_chrome/` so you only need to sign in once.
@@ -25,11 +26,16 @@ Lightweight Windows utility to download Google Drive videos you already have acc
 1. Download `DriveRip.bat` into an empty folder and double-click it.
    - Choose your language (`English` or `Español`).
    - It installs `playwright` and `requests`, then generates `auto_drive.py` and `Start_DriveRip.bat` (or `Iniciar_DriveRip.bat`).
-2. To download a video, double-click **`Start_DriveRip.bat`**:
-   - Enter the output `.mp4` filename.
-   - Optionally paste the Google Drive video link (or press Enter to open `drive.google.com`).
-   - In the browser window that opens, sign in (first time only), open the video, and press **Play** for a few seconds.
-   - Once video and audio streams are detected, the download starts automatically and outputs the merged `.mp4`.
+2. Run **`Start_DriveRip.bat`** and choose a mode:
+   - **`[1]` Single video**: enter a filename, optionally paste a Google Drive link (or press Enter to open `drive.google.com`), and press **Play** for a few seconds.
+   - **`[2]` List of links (batch)**: paste links one per line (press Enter on an empty line to start) **or** enter/drag a `.txt` file path (e.g. `links.txt`).
+     - You can also run from CLI: `py auto_drive.py --list links.txt`
+     - Optional custom filename format per line (if omitted, the Drive video title is used automatically):
+       ```text
+       # Lines starting with # are ignored
+       https://drive.google.com/file/d/FILE_ID_1/view
+       Lecture 02 | https://drive.google.com/file/d/FILE_ID_2/view
+       ```
 
 ## Legal Disclaimer
 

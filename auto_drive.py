@@ -28,15 +28,29 @@ TEXTOS = {
         "err_closed": "Se cerro el navegador antes de detectar el video y el audio.",
         "err_chunk": "Bloque incompleto ({got}/{exp} bytes)",
         "err_chunk_fail": "Fallo descargando bloque {start}-{end}: {err}",
+        "mode_prompt": "\nElige modo:\n  [1] Un solo video\n  [2] Listado de enlaces (varios videos)\n> ",
         "prompt_name": "\n1. Nombre del video final (por defecto 'video_drive'):\n> ",
         "prompt_url": "\n2. Pega el enlace del video de Drive (o pulsa Enter para abrir Google Drive):\n> ",
+        "batch_prompt": (
+            "\nPega la ruta de un archivo .txt (ej. enlaces.txt) o pega los enlaces uno por linea.\n"
+            "Formato opcional con nombre:  Mi Clase 1 | https://drive.google.com/...\n"
+            "Cuando termines, pulsa Enter en una linea vacia:\n"
+        ),
+        "batch_loaded_file": "[INFO] Cargados {count} enlaces desde: {path}",
+        "batch_empty": "No se introdujo ningun enlace valido.",
+        "batch_item": "\n================ [{idx}/{total}] {label} ================",
+        "batch_item_err": "[ERROR] No se pudo descargar el enlace {idx} ({url}): {err}",
+        "batch_summary": "\n=== RESUMEN: {ok}/{total} videos descargados correctamente ===",
+        "batch_failed_list": "Enlaces fallidos:",
         "opening_browser": "\n[INFO] Abriendo navegador seguro (sin tocar el proxy de Windows)...",
+        "navigating": "[INFO] Abriendo enlace en el navegador...",
         "video_detected": "\n[+] Flujo de VIDEO detectado.",
         "audio_detected": "\n[+] Flujo de AUDIO detectado.",
-        "instructions_1": "\n>>> En la ventana que se acaba de abrir:",
+        "instructions_1": "\n>>> En la ventana del navegador:",
         "instructions_2": "    1. Inicia sesion en Google Drive (solo hace falta la primera vez).",
         "instructions_3": "    2. Abre el video y dale al PLAY unos segundos.",
         "instructions_4": "    3. Espera aqui; en cuanto se detecten video y audio, empezara la descarga.",
+        "batch_wait": ">>> Si el video no empieza solo, dale al PLAY unos segundos en el navegador...",
         "downloading_simple": "\nDescargando {name}...",
         "downloading_parallel": "\nDescargando {name} ({mb:.1f} MB en {workers} conexiones paralelas)...",
         "progress_total": "\rProgreso: {done:.1f} / {total:.1f} MB ({pct:.1f}%) - {speed:.1f} MB/s   ",
@@ -57,15 +71,29 @@ TEXTOS = {
         "err_closed": "Browser was closed before both video and audio streams were detected.",
         "err_chunk": "Incomplete chunk ({got}/{exp} bytes)",
         "err_chunk_fail": "Failed downloading chunk {start}-{end}: {err}",
+        "mode_prompt": "\nSelect mode:\n  [1] Single video\n  [2] List of links (batch download)\n> ",
         "prompt_name": "\n1. Output video filename (default 'video_drive'):\n> ",
         "prompt_url": "\n2. Paste the Google Drive video link (or press Enter to open Google Drive):\n> ",
+        "batch_prompt": (
+            "\nPaste a .txt file path (e.g. links.txt) or paste links one per line.\n"
+            "Optional custom name format:  My Video 1 | https://drive.google.com/...\n"
+            "Press Enter on an empty line when done:\n"
+        ),
+        "batch_loaded_file": "[INFO] Loaded {count} links from: {path}",
+        "batch_empty": "No valid links were provided.",
+        "batch_item": "\n================ [{idx}/{total}] {label} ================",
+        "batch_item_err": "[ERROR] Failed to download link {idx} ({url}): {err}",
+        "batch_summary": "\n=== SUMMARY: {ok}/{total} videos downloaded successfully ===",
+        "batch_failed_list": "Failed links:",
         "opening_browser": "\n[INFO] Launching browser (Windows system proxy is NOT modified)...",
+        "navigating": "[INFO] Opening link in browser...",
         "video_detected": "\n[+] VIDEO stream detected.",
         "audio_detected": "\n[+] AUDIO stream detected.",
-        "instructions_1": "\n>>> In the browser window that just opened:",
+        "instructions_1": "\n>>> In the browser window:",
         "instructions_2": "    1. Sign in to Google Drive (only required the first time).",
         "instructions_3": "    2. Open the video and press PLAY for a few seconds.",
         "instructions_4": "    3. Wait here; once video and audio are detected, the download will start automatically.",
+        "batch_wait": ">>> If playback does not start automatically, press PLAY for a few seconds in the browser...",
         "downloading_simple": "\nDownloading {name}...",
         "downloading_parallel": "\nDownloading {name} ({mb:.1f} MB across {workers} parallel connections)...",
         "progress_total": "\rProgress: {done:.1f} / {total:.1f} MB ({pct:.1f}%) - {speed:.1f} MB/s   ",
@@ -124,12 +152,110 @@ def puerto_libre():
         return s.getsockname()[1]
 
 
-def sanitizar_nombre(nombre):
-    nombre = nombre.strip() or "video_drive"
+def sanitizar_nombre(nombre, defecto="video_drive"):
+    nombre = (nombre or "").strip()
+    nombre = re.sub(r"\s*-\s*Google Drive\s*$", "", nombre, flags=re.IGNORECASE).strip()
     nombre = re.sub(r'[<>:"/\\|?*]+', "_", nombre)
+    nombre = nombre.strip(" .")
+    if not nombre:
+        nombre = defecto
     if not nombre.lower().endswith(".mp4"):
         nombre += ".mp4"
     return nombre
+
+
+def ruta_unica(directorio, nombre_archivo):
+    base, ext = os.path.splitext(nombre_archivo)
+    candidato = os.path.join(directorio, nombre_archivo)
+    contador = 2
+    while os.path.exists(candidato):
+        candidato = os.path.join(directorio, f"{base}_{contador}{ext}")
+        contador += 1
+    return candidato
+
+
+def parsear_linea_enlace(linea):
+    """
+    Parses a line containing a Drive/HTTP link in any common format:
+      - 'https://...'
+      - 'Custom Name | https://...'
+      - '* **Label:** [Video Title](https://...)' (Markdown / chat copy-paste)
+      - 'Label: https://...'
+    Returns (custom_name_or_None, url) or None.
+    """
+    linea = linea.strip()
+    if not linea or linea.startswith("#"):
+        return None
+
+    # 1. Explicit 'Name | URL'
+    if "|" in linea:
+        izq, der = linea.split("|", 1)
+        izq, der = izq.strip(), der.strip()
+        m_url = re.search(r"https?://[^\s)\]>\"']+", der)
+        if m_url:
+            return (izq or None, m_url.group(0))
+
+    # 2. Markdown link: [Title](https://...) or @[Title](https://...)
+    m_md = re.search(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", linea)
+    if m_md:
+        titulo = m_md.group(1).strip()
+        url = m_md.group(2).strip()
+        return (titulo or None, url)
+
+    # 3. Any URL embedded in the line
+    m_any = re.search(r"https?://[^\s)\]>\"']+", linea)
+    if m_any:
+        url = m_any.group(0).rstrip(".,;")
+        prefijo = linea[: m_any.start()].strip(" \t-*•:()")
+        prefijo = re.sub(r"[*_`]+", "", prefijo).strip(" :-")
+        return (prefijo or None, url)
+
+    return None
+
+
+def parsear_lista_lineas(lineas):
+    items = []
+    vistos = set()
+    for linea in lineas:
+        parsed = parsear_linea_enlace(linea)
+        if parsed and parsed[1] not in vistos:
+            vistos.add(parsed[1])
+            items.append(parsed)
+    return items
+
+
+def resolver_archivo_lista(texto):
+    candidato = texto.strip().strip('"').strip("'")
+    if not candidato:
+        return None
+    if os.path.isfile(candidato):
+        return candidato
+    en_base = os.path.join(BASE_DIR, candidato)
+    if os.path.isfile(en_base):
+        return en_base
+    return None
+
+
+def pedir_listado_enlaces():
+    print(t("batch_prompt"), end="")
+    primera = input("> ").strip()
+    if not primera:
+        return []
+
+    ruta_txt = resolver_archivo_lista(primera)
+    if ruta_txt:
+        with open(ruta_txt, "r", encoding="utf-8-sig") as f:
+            items = parsear_lista_lineas(f.readlines())
+        print(t("batch_loaded_file", count=len(items), path=ruta_txt))
+        return items
+
+    lineas = [primera]
+    while True:
+        siguiente = input("> ").strip()
+        if not siguiente:
+            break
+        lineas.append(siguiente)
+    return parsear_lista_lineas(lineas)
 
 
 def preparar_url(url_sucia):
@@ -159,8 +285,23 @@ def url_con_rango(url_base, inicio, fin):
     return f"{url_base}{sep}range={inicio}-{fin}"
 
 
+def extraer_drive_id(url):
+    """Extracts the Google Drive file ID from a Drive URL, or None if not a direct file URL."""
+    m = re.search(r"/file/d/([a-zA-Z0-9_-]+)", url)
+    if m:
+        return m.group(1)
+    qs = parse_qs(urlparse(url).query)
+    if "id" in qs and qs["id"]:
+        return qs["id"][0]
+    return None
+
+
 def formatear_cookies(lista_cookies):
-    return "; ".join(f"{c['name']}={c['value']}" for c in lista_cookies if c.get("name"))
+    vistos = {}
+    for c in lista_cookies:
+        if c.get("name"):
+            vistos[c["name"]] = c["value"]
+    return "; ".join(f"{k}={v}" for k, v in vistos.items())
 
 
 def crear_sesion(cookies_str, ua, referer):
@@ -347,7 +488,50 @@ def unir_con_ffmpeg(ruta_video, ruta_audio, ruta_salida):
     subprocess.run(cmd_aac, check=True)
 
 
-def capturar_flujos(url_inicial):
+def intentar_reproducir(page):
+    """Best-effort click on Drive's Play button so batch downloads start faster."""
+    selectores = [
+        'div[aria-label*="Play" i]',
+        'div[aria-label*="Reproducir" i]',
+        'button[aria-label*="Play" i]',
+        'button[aria-label*="Reproducir" i]',
+        '.ndfHFb-c4YZDc-aTv5jf-bVEB4e',
+    ]
+    for sel in selectores:
+        try:
+            loc = page.locator(sel).first
+            if loc.is_visible(timeout=500):
+                loc.click(timeout=1000)
+                return
+        except Exception:
+            pass
+
+
+def descargar_y_unir(datos, ruta_salida):
+    temp_v = os.path.join(BASE_DIR, "temp_v.mp4")
+    temp_a = os.path.join(BASE_DIR, "temp_a.m4a")
+    for arch in (temp_v, temp_a):
+        if os.path.exists(arch):
+            os.remove(arch)
+    try:
+        descargar(datos["video"], temp_v, datos["cookie"], datos["ua"], datos["referer"])
+        descargar(datos["audio"], temp_a, datos["cookie"], datos["ua"], datos["referer"])
+        unir_con_ffmpeg(temp_v, temp_a, ruta_salida)
+        print(t("done", path=ruta_salida))
+    finally:
+        for arch in (temp_v, temp_a):
+            if os.path.exists(arch):
+                try:
+                    os.remove(arch)
+                except OSError:
+                    pass
+
+
+def ejecutar_con_navegador(elementos, es_lote=False):
+    """
+    elementos: list of (custom_name_or_None, url)
+    Keeps one browser session open for all items.
+    """
     navegador = buscar_navegador()
     if not navegador:
         raise RuntimeError(t("err_browser"))
@@ -363,7 +547,7 @@ def capturar_flujos(url_inicial):
             f"--user-data-dir={PROFILE_DIR}",
             "--no-first-run",
             "--no-default-browser-check",
-            url_inicial,
+            "about:blank",
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -373,20 +557,20 @@ def capturar_flujos(url_inicial):
         proc.terminate()
         raise RuntimeError(t("err_cdp"))
 
-    datos = {
-        "video": None,
-        "audio": None,
-        "cookie": "",
-        "ua": "",
-        "referer": "https://drive.google.com/",
-    }
+    estado = {"activo": False, "datos": None, "drive_id": None}
+    completados = 0
+    fallidos = []
 
     try:
         with sync_playwright() as p:
             browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{puerto}")
             context = browser.contexts[0]
+            page = context.pages[0] if context.pages else context.new_page()
 
             def al_recibir_peticion(req):
+                if not estado["activo"]:
+                    return
+                datos = estado["datos"]
                 u = req.url
                 if "videoplayback" not in u:
                     return
@@ -394,6 +578,13 @@ def capturar_flujos(url_inicial):
                     return
 
                 qs = parse_qs(urlparse(u).query)
+
+                # Ignore leftover requests from a previous video in batch mode
+                esperado_id = estado["drive_id"]
+                req_drive_id = (qs.get("driveid", [""])[0] or "").strip()
+                if esperado_id and req_drive_id and req_drive_id != esperado_id:
+                    return
+
                 mime = (qs.get("mime", [""])[0] or "").lower()
 
                 es_video = mime.startswith("video/") or "mime=video" in u
@@ -421,28 +612,97 @@ def capturar_flujos(url_inicial):
 
             context.on("request", al_recibir_peticion)
 
-            print(t("instructions_1"))
-            print(t("instructions_2"))
-            print(t("instructions_3"))
-            print(t("instructions_4"))
+            total = len(elementos)
+            for idx, (nombre_custom, url_objetivo) in enumerate(elementos, start=1):
+                if es_lote:
+                    etiqueta = nombre_custom or url_objetivo
+                    print(t("batch_item", idx=idx, total=total, label=etiqueta))
 
-            while not (datos["video"] and datos["audio"]):
-                if proc.poll() is not None:
-                    raise RuntimeError(t("err_closed"))
+                # Unload previous video completely before listening for the next one
+                estado["activo"] = False
+                if idx > 1:
+                    try:
+                        page.goto("about:blank", wait_until="load", timeout=10000)
+                        page.wait_for_timeout(300)
+                    except Exception:
+                        pass
+
+                datos = {
+                    "video": None,
+                    "audio": None,
+                    "cookie": "",
+                    "ua": "",
+                    "referer": "https://drive.google.com/",
+                }
+                estado["datos"] = datos
+                estado["drive_id"] = extraer_drive_id(url_objetivo)
+                estado["activo"] = True
+
                 try:
-                    if context.pages:
-                        context.pages[0].wait_for_timeout(300)
+                    if es_lote:
+                        print(t("navigating"))
+                    page.goto(url_objetivo, wait_until="domcontentloaded", timeout=30000)
+
+                    ultimo_intento_play = 0.0
+                    intentos_play = 0
+                    if es_lote:
+                        print(t("batch_wait"))
                     else:
-                        time.sleep(0.3)
-                except Exception:
-                    time.sleep(0.3)
+                        print(t("instructions_1"))
+                        print(t("instructions_2"))
+                        print(t("instructions_3"))
+                        print(t("instructions_4"))
 
-            if not datos["cookie"]:
-                try:
-                    cookies = context.cookies(datos["video"])
-                    datos["cookie"] = formatear_cookies(cookies)
-                except Exception:
-                    pass
+                    while not (datos["video"] and datos["audio"]):
+                        if proc.poll() is not None:
+                            raise RuntimeError(t("err_closed"))
+                        if es_lote and intentos_play < 5 and (time.monotonic() - ultimo_intento_play) >= 3.0:
+                            ultimo_intento_play = time.monotonic()
+                            intentos_play += 1
+                            intentar_reproducir(page)
+                        try:
+                            page.wait_for_timeout(300)
+                        except Exception:
+                            time.sleep(0.3)
+
+                    estado["activo"] = False
+
+                    # Capture page title before unloading the page
+                    titulo_pagina = ""
+                    if not nombre_custom:
+                        try:
+                            titulo_pagina = page.title() or ""
+                        except Exception:
+                            pass
+
+                    # Always collect full Drive cookies (including DRIVE_STREAM) to avoid 403
+                    try:
+                        cookies = context.cookies([datos["video"], "https://drive.google.com"])
+                        if cookies:
+                            datos["cookie"] = formatear_cookies(cookies)
+                    except Exception:
+                        pass
+
+                    # Pause playback right away so it doesn't waste bandwidth while downloading
+                    try:
+                        page.goto("about:blank", wait_until="load", timeout=10000)
+                    except Exception:
+                        pass
+
+                    if nombre_custom:
+                        nombre_final = sanitizar_nombre(nombre_custom, defecto=f"video_{idx:02d}")
+                    else:
+                        nombre_final = sanitizar_nombre(titulo_pagina, defecto=f"video_{idx:02d}")
+
+                    ruta_salida = ruta_unica(BASE_DIR, nombre_final) if es_lote else os.path.join(BASE_DIR, nombre_final)
+                    descargar_y_unir(datos, ruta_salida)
+                    completados += 1
+                except Exception as e:
+                    estado["activo"] = False
+                    if not es_lote or proc.poll() is not None:
+                        raise
+                    print(t("batch_item_err", idx=idx, url=url_objetivo, err=e))
+                    fallidos.append(url_objetivo)
 
             try:
                 browser.close()
@@ -456,52 +716,54 @@ def capturar_flujos(url_inicial):
             except subprocess.TimeoutExpired:
                 proc.kill()
 
-    return datos
+    if es_lote:
+        print(t("batch_summary", ok=completados, total=len(elementos)))
+        if fallidos:
+            print(t("batch_failed_list"))
+            for u in fallidos:
+                print(f"  - {u}")
 
 
-def main():
+def main(archivo_lista=None):
     print(t("banner"))
 
     if not shutil.which("ffmpeg"):
         raise RuntimeError(t("err_ffmpeg"))
 
-    nombre_input = input(t("prompt_name"))
-    nombre = sanitizar_nombre(nombre_input)
-    ruta_salida = os.path.join(BASE_DIR, nombre)
+    if archivo_lista:
+        ruta_txt = resolver_archivo_lista(archivo_lista)
+        if not ruta_txt:
+            raise RuntimeError(f"File not found: {archivo_lista}")
+        with open(ruta_txt, "r", encoding="utf-8-sig") as f:
+            items = parsear_lista_lineas(f.readlines())
+        if not items:
+            raise RuntimeError(t("batch_empty"))
+        print(t("batch_loaded_file", count=len(items), path=ruta_txt))
+        ejecutar_con_navegador(items, es_lote=True)
+        return
 
-    url_inicial = input(t("prompt_url")).strip()
-    if not url_inicial:
-        url_inicial = "https://drive.google.com"
-
-    temp_v = os.path.join(BASE_DIR, "temp_v.mp4")
-    temp_a = os.path.join(BASE_DIR, "temp_a.m4a")
-    for arch in (temp_v, temp_a):
-        if os.path.exists(arch):
-            os.remove(arch)
-
-    try:
-        datos = capturar_flujos(url_inicial)
-        descargar(datos["video"], temp_v, datos["cookie"], datos["ua"], datos["referer"])
-        descargar(datos["audio"], temp_a, datos["cookie"], datos["ua"], datos["referer"])
-        unir_con_ffmpeg(temp_v, temp_a, ruta_salida)
-        print(t("done", path=ruta_salida))
-    finally:
-        for arch in (temp_v, temp_a):
-            if os.path.exists(arch):
-                try:
-                    os.remove(arch)
-                except OSError:
-                    pass
+    modo = input(t("mode_prompt")).strip()
+    if modo == "2":
+        items = pedir_listado_enlaces()
+        if not items:
+            raise RuntimeError(t("batch_empty"))
+        ejecutar_con_navegador(items, es_lote=True)
+    else:
+        nombre_input = input(t("prompt_name"))
+        nombre = sanitizar_nombre(nombre_input)
+        url_inicial = input(t("prompt_url")).strip() or "https://drive.google.com"
+        ejecutar_con_navegador([(nombre, url_inicial)], es_lote=False)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="DriveRip - Google Drive Video Downloader")
     parser.add_argument("--lang", choices=("en", "es"), default=None, help="Interface language (en/es)")
+    parser.add_argument("--list", dest="list_file", default=None, help="Path to a .txt file with Drive links")
     args = parser.parse_args()
     LANG = args.lang or detectar_idioma_sistema()
 
     try:
-        main()
+        main(archivo_lista=args.list_file)
     except KeyboardInterrupt:
         print(t("cancelled"))
     except Exception as e:

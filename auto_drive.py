@@ -489,22 +489,36 @@ def unir_con_ffmpeg(ruta_video, ruta_audio, ruta_salida):
 
 
 def intentar_reproducir(page):
-    """Best-effort click on Drive's Play button so batch downloads start faster."""
-    selectores = [
-        'div[aria-label*="Play" i]',
-        'div[aria-label*="Reproducir" i]',
+    """Best-effort click on Drive's Play button (including nested player iframes)."""
+    selectores_iframe = [
+        "button.ytp-large-play-button",
+        "button.ytp-play-button",
         'button[aria-label*="Play" i]',
         'button[aria-label*="Reproducir" i]',
-        '.ndfHFb-c4YZDc-aTv5jf-bVEB4e',
+        'div[aria-label*="Play" i]',
+        'div[aria-label*="Reproducir" i]',
+        "video",
     ]
-    for sel in selectores:
-        try:
-            loc = page.locator(sel).first
-            if loc.is_visible(timeout=500):
-                loc.click(timeout=1000)
-                return
-        except Exception:
-            pass
+    # 1. Try inside all frames (Google Drive embeds the video player in an iframe)
+    for frame in page.frames:
+        for sel in selectores_iframe:
+            try:
+                loc = frame.locator(sel).first
+                if loc.is_visible(timeout=300):
+                    loc.click(timeout=800)
+                    return True
+            except Exception:
+                pass
+
+    # 2. Fallback: click the center of Drive's preview container / viewport
+    try:
+        box = page.locator("iframe").first.bounding_box(timeout=400)
+        if box and box["width"] > 100 and box["height"] > 100:
+            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def descargar_y_unir(datos, ruta_salida):
